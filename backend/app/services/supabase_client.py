@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import certifi
 import httpx
 
@@ -162,6 +164,61 @@ class SupabaseService:
                 raise RuntimeError(f"Clip update failed: {response.status_code} {response.text}")
             data = response.json()
             return data[0] if isinstance(data, list) else data
+
+    # --- Job queue (see supabase/migrations/20261206120100_clip_queue.sql) ---
+
+    async def enqueue_clip(self, clip_id: str, user_id: str) -> dict | None:
+        """Move a clip to 'queued'. Returns None if it is already queued or processing."""
+        url = (
+            f"{self.base_url}/rest/v1/clips?id=eq.{clip_id}&user_id=eq.{user_id}"
+            "&status=not.in.(queued,processing)"
+        )
+        patch = {
+            "status": "queued",
+            "attempts": 0,
+            "locked_at": None,
+            "next_run_at": datetime.now(timezone.utc).isoformat(),
+            "error_message": None,
+        }
+        async with httpx.AsyncClient(timeout=30.0, verify=certifi.where()) as client:
+            response = await client.patch(
+                url,
+                headers={**self.headers, "Prefer": "return=representation"},
+                json=patch,
+            )
+            if response.status_code >= 400:
+                raise RuntimeError(f"Clip enqueue failed: {response.status_code} {response.text}")
+            rows = response.json()
+            return rows[0] if rows else None
+
+    async def claim_next_clip(self) -> dict | None:
+        url = f"{self.base_url}/rest/v1/rpc/claim_next_clip"
+        async with httpx.AsyncClient(timeout=30.0, verify=certifi.where()) as client:
+            response = await client.post(url, headers=self.headers, json={})
+            if response.status_code >= 400:
+                raise RuntimeError(f"Clip claim failed: {response.status_code} {response.text}")
+            rows = response.json()
+            return rows[0] if rows else None
+
+    async def heartbeat_clip(self, clip_id: str) -> None:
+        url = f"{self.base_url}/rest/v1/clips?id=eq.{clip_id}&status=eq.processing"
+        async with httpx.AsyncClient(timeout=30.0, verify=certifi.where()) as client:
+            response = await client.patch(
+                url,
+                headers=self.headers,
+                json={"locked_at": datetime.now(timezone.utc).isoformat()},
+            )
+            if response.status_code >= 400:
+                raise RuntimeError(f"Clip heartbeat failed: {response.status_code} {response.text}")
+
+    async def recover_stale_clips(self, *, stale_after_s: int, max_attempts: int) -> int:
+        url = f"{self.base_url}/rest/v1/rpc/recover_stale_clips"
+        body = {"stale_after": f"{int(stale_after_s)} seconds", "max_attempts": max_attempts}
+        async with httpx.AsyncClient(timeout=30.0, verify=certifi.where()) as client:
+            response = await client.post(url, headers=self.headers, json=body)
+            if response.status_code >= 400:
+                raise RuntimeError(f"Clip recovery failed: {response.status_code} {response.text}")
+            return int(response.json() or 0)
 
     async def download_clip_file(self, storage_path: str) -> bytes:
         url = f"{self.base_url}/storage/v1/object/{STORAGE_BUCKET}/{storage_path}"

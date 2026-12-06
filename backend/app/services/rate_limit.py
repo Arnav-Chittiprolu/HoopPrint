@@ -1,4 +1,4 @@
-"""In-memory per-user rate limits and in-flight process locks.
+"""In-memory per-user rate limits.
 
 Fine for a single Render web process. Not shared across replicas.
 """
@@ -34,23 +34,5 @@ class SlidingWindowLimiter:
         return True, 0
 
 
-class InFlightSet:
-    def __init__(self) -> None:
-        self._ids: set[str] = set()
-
-    def acquire(self, clip_id: str) -> bool:
-        if clip_id in self._ids:
-            return False
-        self._ids.add(clip_id)
-        return True
-
-    def release(self, clip_id: str) -> None:
-        self._ids.discard(clip_id)
-
-    def contains(self, clip_id: str) -> bool:
-        return clip_id in self._ids
-
-
 process_limiter = SlidingWindowLimiter(PROCESS_LIMIT, PROCESS_WINDOW_S)
 upload_limiter = SlidingWindowLimiter(UPLOAD_LIMIT, UPLOAD_WINDOW_S)
-inflight_clips = InFlightSet()

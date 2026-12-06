@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.services.rate_limit import InFlightSet, SlidingWindowLimiter
+from app.services.rate_limit import SlidingWindowLimiter
 
 
 def test_sliding_window_allows_then_blocks():
@@ -17,12 +17,3 @@ def test_sliding_window_expires():
     assert limiter.allow("u", now=0.0)[0] is True
     assert limiter.allow("u", now=4.0)[0] is False
     assert limiter.allow("u", now=5.1)[0] is True
-
-
-def test_inflight_is_idempotent():
-    lock = InFlightSet()
-    assert lock.acquire("a") is True
-    assert lock.acquire("a") is False
-    assert lock.contains("a") is True
-    lock.release("a")
-    assert lock.acquire("a") is True

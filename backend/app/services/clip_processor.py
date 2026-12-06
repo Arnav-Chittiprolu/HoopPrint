@@ -20,16 +20,10 @@ from app.services.video_meta import probe_video_fps
 
 logger = logging.getLogger(__name__)
 
-# Used when player_boxes.start_s is not in the database yet.
-_bbox_start_s: dict[str, float] = {}
-
-
-def remember_bbox_start_s(clip_id: str, start_s: float) -> None:
-    _bbox_start_s[clip_id] = max(0.0, float(start_s))
-
 RETRYABLE_STATUSES = {
     ClipStatus.uploaded.value,
     ClipStatus.awaiting_bbox.value,
+    ClipStatus.queued.value,
     ClipStatus.processing.value,
     ClipStatus.failed.value,
     ClipStatus.done.value,
@@ -87,7 +81,6 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
             start_s = float(box_row.get("start_s") or 0.0)
         except (TypeError, ValueError):
             start_s = 0.0
-        start_s = _bbox_start_s.get(clip_id, start_s)
 
     await supabase.update_clip(clip_id, {"status": ClipStatus.processing.value, "error_message": None})
 

@@ -99,9 +99,9 @@ NBA inputs are public tracking and shot-profile statistics (`nba_api`), stored w
 
 - Shot / Pass / Drive segmented upload with a dropzone. mp4 or mov, ~25s, 50MB.
 - Individual drills auto-process. Gameplay: draw a full-body box, then track.
-- Compact clip list with Processed / Processing / Error; expand for overlay, type change, retry, delete.
+- Compact clip list with Queued / Processing / Processed / Error; expand for overlay, type change, retry, delete.
 - Progress toward Established (about 5 quality-checked clips).
-- Process is rate-limited to **6 / 15 min** per user. Retry is idempotent if that clip is already running.
+- Process is rate-limited to **6 / 15 min** per user. Processing goes through a Postgres-backed queue: one clip at a time per server, and clips interrupted by a restart or sleep are requeued automatically (failed after 3 interrupted attempts). Retry is a no-op while a clip is queued or running.
 
 **Analysis**
 
@@ -197,7 +197,7 @@ Two clients, one API, one database:
 ```
 
 - **Auth** — Supabase email/password. Middleware sends incomplete profiles to `/setup`.
-- **Clips plane** — upload to Storage, pose job, keypoints, overlay video, clip features.
+- **Clips plane** — upload to Storage, queue (`claim_next_clip` / `recover_stale_clips` RPCs, worker in the API process), pose job, keypoints, overlay video, clip features.
 - **Role plane** — event gates → aggregate role vector → masked percentile distance vs NBA `role_vector` → named / style-only / archetype.
 - **Mechanics plane** — aggregated pose features + history. Never an input to `POST /me/comp`.
 
@@ -280,7 +280,7 @@ Free Render sleeps when idle; the first request can take ~30–60s. Stay under 5
 2. **ML role-profile model.** Aggregate those actions into an interpretable playing-style profile — on-ball creation, rim pressure, catch-and-shoot, off-ball movement, playmaking, interior activity, and defense — then classify users into probabilistic basketball archetypes.
 3. **Learned NBA ranking.** Match the user’s role profile to NBA role data with a similarity model, while keeping height, wingspan, and standing reach as a separate body-plausibility layer for realistic primary comps and clearly labeled style-only references.
 
-Nearer-term: paid Render / more RAM so 4K clips do not starve MediaPipe, a stronger event mix so rim-pressure actually ranks, a job queue if process stays on the HTTP worker, and overlay / bbox polish on smaller screens.
+Nearer-term: lower peak memory (stream uploads/downloads to disk, stop re-downloading the whole clip for each bbox frame), a stronger event mix so rim-pressure actually ranks, and overlay / bbox polish on smaller screens.
 
 [↑ back to top](#contents)
 
