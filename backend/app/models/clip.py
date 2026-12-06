@@ -19,6 +19,7 @@ class ClipType(str, Enum):
 class ClipStatus(str, Enum):
     uploaded = "uploaded"
     awaiting_bbox = "awaiting_bbox"
+    queued = "queued"
     processing = "processing"
     done = "done"
     failed = "failed"

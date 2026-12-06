@@ -13,15 +13,11 @@ from app.config import Settings, get_settings
 from app.models.clip import ClipCreateResponse, ClipResponse, ClipStatus, ClipType, SourceType
 from app.models.keypoint import ClipFeatureResponse, ClipProcessResponse, KeypointFrameResponse
 from app.services.aggregate import average_features_by_name
-from app.services.clip_processor import (
-    ClipProcessingError,
-    process_clip as run_clip_pipeline,
-    remember_bbox_start_s,
-)
+from app.services.clip_queue import notify_worker
 from app.services.clip_validation import validate_clip_upload
 from app.services.pose_extraction import extract_frame_jpeg
 from app.services.pose_overlay import overlay_storage_path
-from app.services.rate_limit import inflight_clips, process_limiter, upload_limiter
+from app.services.rate_limit import process_limiter, upload_limiter
 from app.services.role_profile.aggregate import aggregate_role_profile
 from app.services.role_profile.db import user_role_profile_to_row
 from app.services.supabase_client import SupabaseService
@@ -30,7 +26,9 @@ from app.services.track import validate_norm_box
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/clips", tags=["clips"])
-_process_jobs: set[asyncio.Task] = set()
+
+# A clip in one of these states is already handled by the queue worker.
+ACTIVE_STATUSES = {ClipStatus.queued.value, ClipStatus.processing.value}
 
 
 def get_supabase(settings: Settings = Depends(get_settings)) -> SupabaseService:
@@ -43,50 +41,24 @@ def get_supabase(settings: Settings = Depends(get_settings)) -> SupabaseService:
         ) from exc
 
 
-async def _run_process_clip(clip_id: str, user_id: str) -> None:
+async def _enqueue(supabase: SupabaseService, clip_id: str, user_id: str) -> str:
+    """Queue a clip for the worker. Idempotent: an active clip keeps its current status."""
     try:
-        result = await run_clip_pipeline(clip_id, user_id)
+        row = await supabase.enqueue_clip(clip_id, user_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to queue clip: {exc}",
+        ) from exc
+    if row is None:
         logger.info(
-            "clip_process_done",
-            extra={
-                "event": "clip_process_done",
-                "clip_id": clip_id,
-                "user_id": user_id,
-                "frames": result["frame_count"],
-                "features": result.get("feature_count", 0),
-            },
+            "clip_enqueue_idempotent_skip",
+            extra={"event": "clip_enqueue_idempotent_skip", "clip_id": clip_id, "user_id": user_id},
         )
-    except ClipProcessingError as exc:
-        logger.warning(
-            "clip_process_failed",
-            extra={
-                "event": "clip_process_failed",
-                "clip_id": clip_id,
-                "user_id": user_id,
-                "reason": str(exc),
-            },
-        )
-    except Exception:
-        logger.exception(
-            "clip_process_crash",
-            extra={"event": "clip_process_crash", "clip_id": clip_id, "user_id": user_id},
-        )
-    finally:
-        inflight_clips.release(clip_id)
-
-
-def _spawn_process_clip(clip_id: str, user_id: str) -> bool:
-    """Start pose off-request. Returns False if this clip is already running."""
-    if not inflight_clips.acquire(clip_id):
-        logger.info(
-            "clip_process_idempotent_skip",
-            extra={"event": "clip_process_idempotent_skip", "clip_id": clip_id, "user_id": user_id},
-        )
-        return False
-    task = asyncio.create_task(_run_process_clip(clip_id, user_id))
-    _process_jobs.add(task)
-    task.add_done_callback(_process_jobs.discard)
-    return True
+        current = await supabase.get_clip(clip_id, user_id)
+        return str(current["status"]) if current else ClipStatus.queued.value
+    notify_worker()
+    return ClipStatus.queued.value
 
 
 def _enforce_process_rate(user_id: str) -> None:
@@ -125,7 +97,7 @@ async def create_clip(
     initial_status = (
         ClipStatus.awaiting_bbox.value
         if source_type == SourceType.gameplay
-        else ClipStatus.uploaded.value
+        else ClipStatus.queued.value
     )
 
     try:
@@ -151,7 +123,7 @@ async def create_clip(
         ) from exc
 
     if source_type == SourceType.individual:
-        _spawn_process_clip(str(clip_id), user.id)
+        notify_worker()
 
     return ClipCreateResponse.model_validate(row)
 
@@ -332,10 +304,8 @@ async def kick_process_clip(
     if clip is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found")
 
-    if inflight_clips.contains(clip_id):
-        return ClipProcessResponse(
-            clip_id=clip_id, status=ClipStatus.processing.value, frame_count=0
-        )
+    if clip["status"] in ACTIVE_STATUSES:
+        return ClipProcessResponse(clip_id=clip_id, status=clip["status"], frame_count=0)
 
     if clip["source_type"] == SourceType.gameplay.value:
         box = await supabase.get_player_box(clip_id)
@@ -351,20 +321,8 @@ async def kick_process_clip(
         )
 
     _enforce_process_rate(user.id)
-
-    try:
-        await supabase.update_clip(
-            clip_id,
-            {"status": ClipStatus.processing.value, "error_message": None},
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to update clip: {exc}",
-        ) from exc
-
-    _spawn_process_clip(clip_id, user.id)
-    return ClipProcessResponse(clip_id=clip_id, status=ClipStatus.processing.value, frame_count=0)
+    new_status = await _enqueue(supabase, clip_id, user.id)
+    return ClipProcessResponse(clip_id=clip_id, status=new_status, frame_count=0)
 
 
 @router.get("/{clip_id}/keypoints", response_model=list[KeypointFrameResponse])
@@ -586,7 +544,7 @@ async def save_bbox(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    if inflight_clips.contains(clip_id):
+    if clip["status"] == ClipStatus.processing.value:
         return BboxResponse(
             clip_id=clip_id,
             x=box.x,
@@ -600,13 +558,8 @@ async def save_bbox(
     _enforce_process_rate(user.id)
 
     try:
-        remember_bbox_start_s(clip_id, body.start_s)
         await supabase.upsert_player_box(
             clip_id, box.x, box.y, box.w, box.h, start_s=body.start_s
-        )
-        await supabase.update_clip(
-            clip_id,
-            {"status": ClipStatus.processing.value, "error_message": None},
         )
     except Exception as exc:
         raise HTTPException(
@@ -614,7 +567,7 @@ async def save_bbox(
             detail=f"Failed to save player box: {exc}",
         ) from exc
 
-    _spawn_process_clip(clip_id, user.id)
+    new_status = await _enqueue(supabase, clip_id, user.id)
     return BboxResponse(
         clip_id=clip_id,
         x=box.x,
@@ -622,5 +575,5 @@ async def save_bbox(
         w=box.w,
         h=box.h,
         start_s=body.start_s,
-        status=ClipStatus.processing.value,
+        status=new_status,
     )

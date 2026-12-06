@@ -21,6 +21,7 @@ import { FeatureBar } from "@/components/feature-bars";
 const STATUS_LABELS: Record<ClipStatus, string> = {
   uploaded: "Uploaded",
   awaiting_bbox: "Needs box",
+  queued: "Queued",
   processing: "Processing",
   done: "Processed",
   failed: "Error",
@@ -29,6 +30,7 @@ const STATUS_LABELS: Record<ClipStatus, string> = {
 const STATUS_COLORS: Record<ClipStatus, string> = {
   uploaded: "bg-sky-50 text-sky-800",
   awaiting_bbox: "bg-amber-50 text-amber-800",
+  queued: "bg-zinc-100 text-zinc-700",
   processing: "bg-sky-50 text-sky-800",
   done: "bg-emerald-50 text-emerald-800",
   failed: "bg-red-50 text-red-700",
@@ -156,7 +158,6 @@ function ClipFeatureBars({ clipId }: { clipId: string }) {
 
 function canRetry(clip: Clip) {
   return (
-    clip.status === "processing" ||
     clip.status === "failed" ||
     clip.status === "done" ||
     (clip.source_type === "individual" && clip.status === "uploaded")
@@ -235,6 +236,7 @@ export function ClipList({ clips: initialClips }: { clips: Clip[] }) {
 
   const hasActive = clips.some(
     (clip) =>
+      clip.status === "queued" ||
       clip.status === "processing" ||
       (clip.source_type === "individual" && clip.status === "uploaded"),
   );
@@ -267,7 +269,7 @@ export function ClipList({ clips: initialClips }: { clips: Clip[] }) {
     setClips((current) =>
       current.map((clip) =>
         clip.id === clipId
-          ? { ...clip, status: "processing", error_message: null }
+          ? { ...clip, status: "queued", error_message: null }
           : clip,
       ),
     );
@@ -420,9 +422,7 @@ export function ClipList({ clips: initialClips }: { clips: Clip[] }) {
                       >
                         {retryingId === clip.id
                           ? "Starting…"
-                          : clip.status === "processing"
-                            ? "Retry"
-                            : clip.status === "done"
+                          : clip.status === "done"
                               ? "Reprocess"
                               : "Process"}
                       </button>
@@ -452,7 +452,7 @@ export function ClipList({ clips: initialClips }: { clips: Clip[] }) {
                         setClips((current) =>
                           current.map((item) =>
                             item.id === clip.id
-                              ? { ...item, status: "processing", error_message: null }
+                              ? { ...item, status: "queued", error_message: null }
                               : item,
                           ),
                         );
@@ -471,7 +471,7 @@ export function ClipList({ clips: initialClips }: { clips: Clip[] }) {
                           setClips((current) =>
                             current.map((item) =>
                               item.id === clip.id
-                                ? { ...item, status: "processing", error_message: null }
+                                ? { ...item, status: "queued", error_message: null }
                                 : item,
                             ),
                           );

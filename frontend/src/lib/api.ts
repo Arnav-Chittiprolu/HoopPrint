@@ -89,6 +89,7 @@ export type ClipType = "shot" | "pass" | "drive";
 export type ClipStatus =
   | "uploaded"
   | "awaiting_bbox"
+  | "queued"
   | "processing"
   | "done"
   | "failed";
@@ -181,7 +182,7 @@ export async function processClip(clipId: string): Promise<{
     return res.json();
   } catch (err) {
     if (err instanceof Error && err.message.startsWith("Request timed out")) {
-      return { clip_id: clipId, status: "processing", frame_count: 0 };
+      return { clip_id: clipId, status: "queued", frame_count: 0 };
     }
     throw err;
   }
