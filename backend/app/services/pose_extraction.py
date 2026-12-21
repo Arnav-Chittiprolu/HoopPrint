@@ -228,38 +228,48 @@ def extract_frame_jpeg(
             tmp.write(video_bytes)
             tmp.flush()
             tmp_path = tmp.name
-        capture = cv2.VideoCapture(tmp_path)
-        if not capture.isOpened():
-            raise ValueError("Could not open video for frame extract")
-        try:
-            fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
-            frame_count = float(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
-            duration = (frame_count / fps) if fps > 1e-3 and frame_count > 0 else 0.0
-            if duration <= 0:
-                duration = max(0.0, float(at_s))
-            target_s = min(max(0.0, float(at_s)), max(0.0, duration - 1e-3) if duration > 0 else 0.0)
-            if fps > 1e-3:
-                capture.set(cv2.CAP_PROP_POS_FRAMES, int(round(target_s * fps)))
-            else:
-                capture.set(cv2.CAP_PROP_POS_MSEC, target_s * 1000.0)
-            ok, frame = capture.read()
-            if not ok or frame is None:
-                capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                ok, frame = capture.read()
-        finally:
-            capture.release()
-        if not ok or frame is None:
-            raise ValueError("Could not read a video frame at that second")
-        ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
-        if not ok:
-            raise ValueError("Could not encode frame as JPEG")
-        return encoded.tobytes(), duration
+        return extract_frame_jpeg_from_path(tmp_path, at_s=at_s, quality=quality)
     finally:
         if tmp_path:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+def extract_frame_jpeg_from_path(
+    video_path: str,
+    *,
+    at_s: float = 0,
+    quality: int = 85,
+) -> tuple[bytes, float]:
+    """Return (jpeg_bytes, duration_seconds) for the frame nearest at_s in a local file."""
+    capture = cv2.VideoCapture(video_path)
+    if not capture.isOpened():
+        raise ValueError("Could not open video for frame extract")
+    try:
+        fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+        frame_count = float(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        duration = (frame_count / fps) if fps > 1e-3 and frame_count > 0 else 0.0
+        if duration <= 0:
+            duration = max(0.0, float(at_s))
+        target_s = min(max(0.0, float(at_s)), max(0.0, duration - 1e-3) if duration > 0 else 0.0)
+        if fps > 1e-3:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, int(round(target_s * fps)))
+        else:
+            capture.set(cv2.CAP_PROP_POS_MSEC, target_s * 1000.0)
+        ok, frame = capture.read()
+        if not ok or frame is None:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, frame = capture.read()
+    finally:
+        capture.release()
+    if not ok or frame is None:
+        raise ValueError("Could not read a video frame at that second")
+    ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        raise ValueError("Could not encode frame as JPEG")
+    return encoded.tobytes(), duration
 
 
 def extract_pose_keypoints_tracked(

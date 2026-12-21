@@ -15,7 +15,8 @@ from app.models.keypoint import ClipFeatureResponse, ClipProcessResponse, Keypoi
 from app.services.aggregate import average_features_by_name
 from app.services.clip_queue import notify_worker
 from app.services.clip_validation import validate_clip_upload
-from app.services.pose_extraction import extract_frame_jpeg
+from app.services.clip_cache import get_clip_cache, invalidate_clip_files
+from app.services.pose_extraction import extract_frame_jpeg_from_path
 from app.services.pose_overlay import overlay_storage_path
 from app.services.rate_limit import process_limiter, upload_limiter
 from app.services.role_profile.aggregate import aggregate_role_profile
@@ -169,6 +170,7 @@ async def delete_all_clips(
 
     try:
         await supabase.delete_storage_objects(storage_paths)
+        invalidate_clip_files(storage_paths)
         await supabase.delete_clips_for_user(user.id)
         await supabase.replace_user_profile_agg(user.id, [])
         empty_profile = aggregate_role_profile([], user_id=user.id)
@@ -219,6 +221,7 @@ async def delete_clip(
 
     try:
         await supabase.delete_storage_objects(storage_paths)
+        invalidate_clip_files(storage_paths)
         removed = await supabase.delete_clip_for_user(clip_id, user.id)
         if not removed:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found")
@@ -496,12 +499,13 @@ async def get_first_frame(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found")
 
     try:
-        video_bytes = await supabase.download_clip_file(clip["storage_path"])
+        video_path = await get_clip_cache().get_path(
+            clip["storage_path"], supabase.download_clip_file
+        )
         jpeg, duration = await asyncio.to_thread(
-            extract_frame_jpeg,
-            video_bytes,
+            extract_frame_jpeg_from_path,
+            str(video_path),
             at_s=t,
-            suffix=".mov" if str(clip["storage_path"]).lower().endswith(".mov") else ".mp4",
         )
     except Exception as exc:
         raise HTTPException(

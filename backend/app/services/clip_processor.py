@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import tempfile
 from pathlib import Path
 
 from app.config import get_settings
 from app.models.clip import ClipStatus, SourceType
 from app.services.aggregate import average_features_by_name
+from app.services.clip_cache import get_clip_cache
 from app.services.features.extract import extract_clip_features
 from app.services.pose_job import extract_pose_isolated
 from app.services.pose_overlay import overlay_storage_path, prepare_working_video, render_pose_overlay_video
@@ -32,6 +34,35 @@ RETRYABLE_STATUSES = {
 
 class ClipProcessingError(Exception):
     pass
+
+
+# Shown to the user when a clip finishes but a secondary step failed.
+PARTIAL_STEP_MESSAGES = {
+    "events": "role events were not saved",
+    "role_profile": "your role profile was not updated",
+    "overlay": "the pose overlay video could not be rendered",
+    "profile_agg": "your profile averages were not updated",
+}
+
+
+def _partial_failure_message(failed_steps: list[str]) -> str | None:
+    if not failed_steps:
+        return None
+    details = "; ".join(PARTIAL_STEP_MESSAGES[step] for step in failed_steps)
+    return f"Processed with problems: {details}. Reprocess to retry."
+
+
+def _log_step_failure(step: str, clip_id: str, user_id) -> None:
+    logger.error(
+        "clip_step_failed",
+        extra={
+            "event": "clip_step_failed",
+            "step": step,
+            "clip_id": clip_id,
+            "user_id": user_id,
+        },
+        exc_info=True,
+    )
 
 
 def _storage_suffix(storage_path: str) -> str:
@@ -86,12 +117,15 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
 
     tmp_path: str | None = None
     try:
-        video_bytes = await supabase.download_clip_file(clip["storage_path"])
+        # Reuse the copy the bbox picker likely just cached, but work on a private
+        # copy so cache pruning can't remove it mid-run.
+        cached_path = await get_clip_cache().get_path(
+            clip["storage_path"], supabase.download_clip_file
+        )
         suffix = _storage_suffix(clip["storage_path"])
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(video_bytes)
             tmp_path = tmp.name
-        del video_bytes
+        await asyncio.to_thread(shutil.copyfile, cached_path, tmp_path)
 
         work_path = prepare_working_video(tmp_path)
         bbox_tuple = None if bbox is None else (bbox.x, bbox.y, bbox.w, bbox.h)
@@ -152,6 +186,7 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
             ]
         )
 
+        failed_steps: list[str] = []
         video_fps = await asyncio.to_thread(probe_video_fps, work_path)
         event_records: list = []
         try:
@@ -182,21 +217,11 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
                     user_role_profile_to_row(profile_record)
                 )
             except Exception:
-                logger.warning(
-                    "user_role_profile_upsert_failed",
-                    extra={
-                        "event": "user_role_profile_upsert_failed",
-                        "clip_id": clip_id,
-                        "user_id": clip.get("user_id"),
-                    },
-                    exc_info=True,
-                )
+                _log_step_failure("role_profile", clip_id, clip.get("user_id"))
+                failed_steps.append("role_profile")
         except Exception:
-            logger.warning(
-                "clip_events_persist_failed",
-                extra={"event": "clip_events_persist_failed", "clip_id": clip_id},
-                exc_info=True,
-            )
+            _log_step_failure("events", clip_id, clip.get("user_id"))
+            failed_steps.append("events")
 
         keypoint_rows = [
             {
@@ -218,7 +243,8 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
                 upsert=True,
             )
         except Exception:
-            pass
+            _log_step_failure("overlay", clip_id, clip.get("user_id"))
+            failed_steps.append("overlay")
 
         try:
             all_features = await supabase.list_done_clip_features_for_user(clip["user_id"])
@@ -234,14 +260,19 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
             aggregated = average_features_by_name(merged)
             await supabase.replace_user_profile_agg(clip["user_id"], aggregated)
         except Exception:
-            pass
+            _log_step_failure("profile_agg", clip_id, clip.get("user_id"))
+            failed_steps.append("profile_agg")
 
         updated = await supabase.update_clip(
             clip_id,
-            {"status": ClipStatus.done.value, "error_message": None},
+            {
+                "status": ClipStatus.done.value,
+                "error_message": _partial_failure_message(failed_steps),
+            },
         )
         return {
             "clip": updated,
+            "failed_steps": failed_steps,
             "frame_count": len(frames),
             "feature_count": len(feature_rows),
             "event_count": len(event_records),

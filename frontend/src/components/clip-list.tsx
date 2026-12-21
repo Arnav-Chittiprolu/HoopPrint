@@ -481,6 +481,9 @@ export function ClipList({ clips: initialClips }: { clips: Clip[] }) {
                   ) : null}
                   {clip.status === "done" ? (
                     <>
+                      {clip.error_message ? (
+                        <p className="text-xs text-amber-700">{clip.error_message}</p>
+                      ) : null}
                       <PoseOverlayPlayer clipId={clip.id} />
                       <ClipFeatureBars clipId={clip.id} />
                     </>

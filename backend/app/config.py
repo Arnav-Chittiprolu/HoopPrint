@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     # Run the clip queue worker inside the API process. Off for CLI scripts / tests.
     clip_worker_enabled: bool = True
 
+    # Downloaded clips are kept on local disk briefly so frame scrubbing and
+    # processing don't re-download them. Empty dir means the system temp dir.
+    clip_cache_dir: str = ""
+    clip_cache_ttl_s: float = 600
+    clip_cache_max_mb: int = 2048
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
