@@ -38,3 +38,6 @@ dist/
 build/
 *.mp4
 !backend/tests/fixtures/.gitkeep
+
+# Supabase CLI local state (project link, versions)
+supabase/.temp/

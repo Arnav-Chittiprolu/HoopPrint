@@ -7,10 +7,12 @@ import httpx
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import (
+    ExpiredSignatureError,
     InvalidTokenError,
     PyJWKClient,
-    PyJWKClientConnectionError,
+    PyJWKClientError,
     decode as jwt_decode,
+    get_unverified_header,
 )
 
 from app.config import Settings, get_settings
@@ -63,7 +65,7 @@ def _decode_with_secret(token: str, settings: Settings) -> dict:
 
 
 def _verify_with_supabase_auth(token: str, settings: Settings) -> dict:
-    """Fallback: ask Supabase Auth to validate the user JWT."""
+    """Slow fallback (~370 ms network round trip): ask Supabase Auth to validate the JWT."""
     apikey = settings.supabase_anon_key or settings.supabase_service_role_key
     if not apikey:
         raise InvalidTokenError("Supabase anon key is not configured")
@@ -82,27 +84,45 @@ def _verify_with_supabase_auth(token: str, settings: Settings) -> dict:
 
 
 def _decode_supabase_jwt(token: str, settings: Settings) -> dict:
+    """Verify locally when possible; only call Supabase Auth when local checks can't decide.
+
+    Local checks trust a token until it expires, so a signed-out session stays
+    usable for at most the token lifetime (1 hour by default).
+    """
     if not settings.supabase_url:
         raise InvalidTokenError("Supabase URL is not configured")
 
     errors: list[Exception] = []
 
-    # Fast path: Supabase Auth validates the session (works for ES256 user tokens)
+    try:
+        alg = get_unverified_header(token).get("alg")
+    except InvalidTokenError as exc:
+        raise InvalidTokenError("Malformed token") from exc
+
+    # Fast path: check the signature against the project's cached public keys.
+    if alg in {"ES256", "RS256"}:
+        try:
+            return _decode_with_jwks(token, settings)
+        except ExpiredSignatureError:
+            # Supabase Auth would reject it too; don't pay for the round trip.
+            raise
+        except (InvalidTokenError, PyJWKClientError) as exc:
+            errors.append(exc)
+
+    # Legacy projects sign user tokens with the shared HS256 secret.
+    if alg == "HS256" and settings.supabase_jwt_secret:
+        try:
+            return _decode_with_secret(token, settings)
+        except ExpiredSignatureError:
+            raise
+        except InvalidTokenError as exc:
+            errors.append(exc)
+
+    # Fallback: keys unreachable or an unexpected token type.
     if settings.supabase_anon_key or settings.supabase_service_role_key:
         try:
             return _verify_with_supabase_auth(token, settings)
         except (InvalidTokenError, httpx.HTTPError) as exc:
-            errors.append(exc)
-
-    try:
-        return _decode_with_jwks(token, settings)
-    except (InvalidTokenError, PyJWKClientConnectionError) as exc:
-        errors.append(exc)
-
-    if settings.supabase_jwt_secret:
-        try:
-            return _decode_with_secret(token, settings)
-        except InvalidTokenError as exc:
             errors.append(exc)
 
     raise InvalidTokenError("JWT verification failed") from (errors[-1] if errors else None)
