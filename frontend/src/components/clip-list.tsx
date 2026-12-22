@@ -17,6 +17,7 @@ import {
 } from "@/lib/api";
 import { BboxPicker } from "@/components/bbox-picker";
 import { FeatureBar } from "@/components/feature-bars";
+import { ShotLabelPrompt } from "@/components/shot-label-prompt";
 
 const STATUS_LABELS: Record<ClipStatus, string> = {
   uploaded: "Uploaded",
@@ -485,6 +486,7 @@ export function ClipList({ clips: initialClips }: { clips: Clip[] }) {
                         <p className="text-xs text-amber-700">{clip.error_message}</p>
                       ) : null}
                       <PoseOverlayPlayer clipId={clip.id} />
+                      {clip.clip_type === "shot" ? <ShotLabelPrompt clipId={clip.id} /> : null}
                       <ClipFeatureBars clipId={clip.id} />
                     </>
                   ) : null}

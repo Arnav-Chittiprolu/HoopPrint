@@ -532,6 +532,38 @@ class SupabaseService:
                 )
             return response.json()
 
+    async def get_event_label(self, clip_id: str, role_dimension: str) -> dict | None:
+        url = (
+            f"{self.base_url}/rest/v1/event_labels"
+            f"?clip_id=eq.{clip_id}&role_dimension=eq.{role_dimension}&limit=1"
+        )
+        async with httpx.AsyncClient(timeout=30.0, verify=certifi.where()) as client:
+            response = await client.get(url, headers=self.headers)
+            if response.status_code >= 400:
+                raise RuntimeError(
+                    f"Event label fetch failed: {response.status_code} {response.text}"
+                )
+            rows = response.json()
+            return rows[0] if rows else None
+
+    async def upsert_event_label(self, row: dict) -> dict:
+        url = f"{self.base_url}/rest/v1/event_labels?on_conflict=clip_id,role_dimension"
+        async with httpx.AsyncClient(timeout=30.0, verify=certifi.where()) as client:
+            response = await client.post(
+                url,
+                headers={
+                    **self.headers,
+                    "Prefer": "return=representation,resolution=merge-duplicates",
+                },
+                json=row,
+            )
+            if response.status_code >= 400:
+                raise RuntimeError(
+                    f"Event label upsert failed: {response.status_code} {response.text}"
+                )
+            data = response.json()
+            return data[0] if isinstance(data, list) else data
+
     async def upsert_user_role_profile(self, row: dict) -> dict:
         url = (
             f"{self.base_url}/rest/v1/user_role_profile"

@@ -12,10 +12,17 @@ from app.auth import CurrentUser, get_current_user
 from app.config import Settings, get_settings
 from app.models.clip import ClipCreateResponse, ClipResponse, ClipStatus, ClipType, SourceType
 from app.models.keypoint import ClipFeatureResponse, ClipProcessResponse, KeypointFrameResponse
+from app.models.role_profile import RoleDimension
 from app.services.aggregate import average_features_by_name
 from app.services.clip_queue import notify_worker
 from app.services.clip_validation import validate_clip_upload
 from app.services.clip_cache import get_clip_cache, invalidate_clip_files
+from app.services.event_labels import (
+    ShotLabel,
+    ShotPrediction,
+    shot_label_row,
+    shot_prediction,
+)
 from app.services.pose_extraction import extract_frame_jpeg_from_path
 from app.services.pose_overlay import overlay_storage_path
 from app.services.rate_limit import process_limiter, upload_limiter
@@ -415,6 +422,104 @@ async def list_clip_role_events(
             detail=f"Failed to list clip events: {exc}",
         ) from exc
     return [ClipEventResponse.model_validate(row) for row in rows]
+
+
+class ShotLabelResponse(BaseModel):
+    clip_id: str
+    predicted_label: ShotLabel | None = None
+    predicted_confidence: float | None = None
+    rejection_reason: str | None = None
+    event_time_s: float | None = None
+    # The user's own answer, or None if they have not given one.
+    label: ShotLabel | None = None
+
+
+class ShotLabelRequest(BaseModel):
+    label: ShotLabel
+
+
+async def _shot_clip_prediction(
+    clip_id: str, user: CurrentUser, supabase: SupabaseService
+) -> ShotPrediction:
+    """Check the clip is the user's processed shot, then read what the detector said."""
+    try:
+        clip = await supabase.get_clip(clip_id, user.id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch clip: {exc}",
+        ) from exc
+    if clip is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found")
+    if clip["clip_type"] != ClipType.shot.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only shot clips can be labelled for now",
+        )
+    if clip["status"] != ClipStatus.done.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Wait for this clip to finish processing before labelling it",
+        )
+    try:
+        return shot_prediction(await supabase.list_clip_events(clip_id))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to list clip events: {exc}",
+        ) from exc
+
+
+def _shot_label_response(
+    clip_id: str, prediction: ShotPrediction, label: str | None
+) -> ShotLabelResponse:
+    return ShotLabelResponse(
+        clip_id=clip_id,
+        predicted_label=prediction.label,
+        predicted_confidence=prediction.confidence,
+        rejection_reason=prediction.rejection_reason,
+        event_time_s=prediction.event_time_s,
+        label=ShotLabel(label) if label else None,
+    )
+
+
+@router.get("/{clip_id}/shot-label", response_model=ShotLabelResponse)
+async def get_shot_label(
+    clip_id: str,
+    user: CurrentUser = Depends(get_current_user),
+    supabase: SupabaseService = Depends(get_supabase),
+) -> ShotLabelResponse:
+    prediction = await _shot_clip_prediction(clip_id, user, supabase)
+    try:
+        row = await supabase.get_event_label(clip_id, RoleDimension.catch_readiness.value)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch label: {exc}",
+        ) from exc
+    return _shot_label_response(clip_id, prediction, row["label"] if row else None)
+
+
+@router.put("/{clip_id}/shot-label", response_model=ShotLabelResponse)
+async def save_shot_label(
+    clip_id: str,
+    body: ShotLabelRequest,
+    user: CurrentUser = Depends(get_current_user),
+    supabase: SupabaseService = Depends(get_supabase),
+) -> ShotLabelResponse:
+    prediction = await _shot_clip_prediction(clip_id, user, supabase)
+    try:
+        row = await supabase.upsert_event_label(
+            shot_label_row(
+                clip_id=clip_id, user_id=user.id, label=body.label, prediction=prediction
+            )
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to save label: {exc}",
+        ) from exc
+    return _shot_label_response(clip_id, prediction, row["label"])
 
 
 class OverlayUrlResponse(BaseModel):

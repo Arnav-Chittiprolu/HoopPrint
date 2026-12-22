@@ -280,6 +280,45 @@ export async function listClipEvents(clipId: string): Promise<
   return res.json();
 }
 
+export type ShotLabel = "catch_and_shoot" | "pull_up" | "form_shot" | "not_a_shot";
+
+export interface ShotLabelState {
+  clip_id: string;
+  /** What the detector said; null when it could not decide. */
+  predicted_label: ShotLabel | null;
+  predicted_confidence: number | null;
+  rejection_reason: string | null;
+  event_time_s: number | null;
+  /** The user's own answer; null until they give one. */
+  label: ShotLabel | null;
+}
+
+async function shotLabelRequest(clipId: string, init?: RequestInit): Promise<ShotLabelState> {
+  const res = await apiFetch(`/clips/${clipId}/shot-label`, init);
+  if (!res.ok) {
+    let message = `Shot label request failed (${res.status})`;
+    try {
+      message = parseApiError(await res.json(), message);
+    } catch {
+      // ignore
+    }
+    throw new Error(message);
+  }
+  return res.json();
+}
+
+export function getShotLabel(clipId: string): Promise<ShotLabelState> {
+  return shotLabelRequest(clipId);
+}
+
+export function saveShotLabel(clipId: string, label: ShotLabel): Promise<ShotLabelState> {
+  return shotLabelRequest(clipId, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label }),
+  });
+}
+
 export async function listClipFeatures(clipId: string): Promise<ClipFeature[]> {
   const res = await apiFetch(`/clips/${clipId}/features`);
   if (!res.ok) {
