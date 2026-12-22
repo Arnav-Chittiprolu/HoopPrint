@@ -75,7 +75,10 @@ def prepare_working_video(src_path: str, max_side: int = OVERLAY_MAX_SIDE) -> st
     except ImportError as exc:
         raise RuntimeError("imageio-ffmpeg is required to downscale clips") from exc
 
-    out_path = str(Path(src_path).with_name(Path(src_path).stem + ".work.mp4"))
+    # Callers that downscale the same source to different sizes (overlay vs
+    # pose) must not overwrite or delete each other's copy.
+    tag = "" if max_side == OVERLAY_MAX_SIDE else str(max_side)
+    out_path = str(Path(src_path).with_name(Path(src_path).stem + f".work{tag}.mp4"))
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     result = subprocess.run(
         [

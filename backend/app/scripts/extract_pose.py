@@ -28,36 +28,20 @@ def main() -> int:
 
     import cv2
 
-    from app.services.pose_extraction import (
-        extract_pose_keypoints_from_path,
-        extract_pose_keypoints_tracked_from_path,
-    )
-    from app.services.track import NormBox
+    from app.services.pose_extraction import extract_pose_for_source
 
     cv2.setNumThreads(1)
 
-    from app.services.pose_overlay import prepare_working_video
-
-    video_path = prepare_working_video(args.video)
-    try:
-        if args.source == "gameplay":
-            parts = [float(p) for p in args.bbox.split(",")]
-            if len(parts) != 4:
-                print("gameplay requires --bbox x,y,w,h", file=sys.stderr)
-                return 2
-            frames = extract_pose_keypoints_tracked_from_path(
-                video_path,
-                NormBox(x=parts[0], y=parts[1], w=parts[2], h=parts[3]),
-                start_s=args.start_s,
-            )
-        else:
-            frames = extract_pose_keypoints_from_path(video_path)
-    finally:
-        if video_path != args.video:
-            try:
-                os.unlink(video_path)
-            except OSError:
-                pass
+    bbox = None
+    if args.source == "gameplay":
+        parts = [float(p) for p in args.bbox.split(",")]
+        if len(parts) != 4:
+            print("gameplay requires --bbox x,y,w,h", file=sys.stderr)
+            return 2
+        bbox = (parts[0], parts[1], parts[2], parts[3])
+    frames = extract_pose_for_source(
+        args.video, source=args.source, bbox=bbox, start_s=args.start_s
+    )
 
     payload = [
         {

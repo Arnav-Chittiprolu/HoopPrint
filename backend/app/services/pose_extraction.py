@@ -15,6 +15,7 @@ from mediapipe.tasks.python.core import base_options as base_options_module
 from mediapipe.tasks.python.vision import pose_landmarker
 from mediapipe.tasks.python.vision.core import image as image_module
 
+from app.config import get_settings
 from app.services.pose_landmarks import POSE_LANDMARK_NAMES
 from app.services.pose_quality import is_plausible_person
 from app.services.track import (
@@ -34,15 +35,29 @@ logger = logging.getLogger(__name__)
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 MODELS_DIR = BACKEND_DIR / "models"
-MODEL_PATH = MODELS_DIR / "pose_landmarker_lite.task"
-MODEL_URL = (
+MODEL_URL_TEMPLATE = (
     "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-    "pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
+    "pose_landmarker_{variant}/float16/1/pose_landmarker_{variant}.task"
 )
-FRAME_STEP = 2
-# 4K gameplay frames are ~25MB each; work at 640px so 8GB machines survive.
+POSE_MODEL_VARIANTS = ("lite", "full", "heavy")
+
+_settings = get_settings()
+# MediaPipe pose model size: lite (fastest), full, heavy (most accurate).
+POSE_MODEL = _settings.pose_model if _settings.pose_model in POSE_MODEL_VARIANTS else "lite"
+MODEL_PATH = MODELS_DIR / f"pose_landmarker_{POSE_MODEL}.task"
+MODEL_URL = MODEL_URL_TEMPLATE.format(variant=POSE_MODEL)
+FRAME_STEP = max(1, int(_settings.pose_frame_step))
+# Longest side of the video the pose stage reads. 4K frames are ~25MB each, so
+# sources above this are downscaled once with ffmpeg before pose runs.
+POSE_SOURCE_MAX_SIDE = int(_settings.pose_source_max_side)
+# The gameplay tracker runs at this size; pose crops still come from the source frame.
 WORK_MAX_SIDE = 640
-POSE_INPUT_MAX_SIDE = 256
+# Longest side of the image handed to MediaPipe in full-frame (individual) mode.
+# MediaPipe crops the person out of this image, so it bounds how sharp they are.
+POSE_INPUT_MAX_SIDE = int(_settings.pose_full_frame_side)
+POSE_SMOOTHING = bool(_settings.pose_smoothing)
+# Gameplay crops are already person-sized; MediaPipe's landmark model is 256px.
+CROP_INPUT_MAX_SIDE = 256
 
 
 def scale_to_max_side(frame: np.ndarray, max_side: int = WORK_MAX_SIDE) -> np.ndarray:
@@ -57,9 +72,9 @@ def scale_to_max_side(frame: np.ndarray, max_side: int = WORK_MAX_SIDE) -> np.nd
     return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
 
-def _pose_image(frame_bgr: np.ndarray) -> np.ndarray:
+def _pose_image(frame_bgr: np.ndarray, max_side: int = POSE_INPUT_MAX_SIDE) -> np.ndarray:
     """BGR frame → RGB, capped for MediaPipe."""
-    small = scale_to_max_side(frame_bgr, POSE_INPUT_MAX_SIDE)
+    small = scale_to_max_side(frame_bgr, max_side)
     frame_rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
     if not frame_rgb.flags["C_CONTIGUOUS"]:
         frame_rgb = np.ascontiguousarray(frame_rgb)
@@ -174,7 +189,6 @@ def extract_pose_keypoints_from_path(
                     break
 
                 if frame_index % frame_step == 0:
-                    frame_bgr = scale_to_max_side(frame_bgr)
                     mp_image = image_module.Image(
                         image_format=image_module.ImageFormat.SRGB,
                         data=_pose_image(frame_bgr),
@@ -340,12 +354,16 @@ def extract_pose_keypoints_tracked_from_path(
                 break
             first = nxt
             skipped += 1
-        first = scale_to_max_side(first)
         frame_index = skipped
 
+        # The tracker runs on a small copy; pose crops come from the full frame
+        # so a player who is a few percent of the frame keeps their pixels.
         height, width = first.shape[:2]
-        pixel_box = bbox.to_pixels(width, height)
-        tracker = create_initialized_tracker(first, pixel_box)
+        first_small = scale_to_max_side(first)
+        small_h, small_w = first_small.shape[:2]
+        to_full = width / float(small_w)
+        pixel_box = bbox.to_pixels(small_w, small_h)
+        tracker = create_initialized_tracker(first_small, pixel_box)
         logger.info("Gameplay tracker ready: %s box=%s", type(tracker).__name__, pixel_box)
         current_box: tuple[float, float, float, float] = tuple(float(v) for v in pixel_box)
 
@@ -354,15 +372,16 @@ def extract_pose_keypoints_tracked_from_path(
                 return
             if should_skip_pose(consecutive_lost, lost_skip=lost_skip):
                 return
-            if not box_is_valid(box, width, height):
+            if not box_is_valid(box, small_w, small_h):
                 return
-            crop, crop_xywh = masked_player_crop(frame_bgr, box)
+            full_box = tuple(v * to_full for v in box)
+            crop, crop_xywh = masked_player_crop(frame_bgr, full_box)
             if crop.size == 0:
                 return
             square, letterbox = square_letterbox(crop)
             mp_image = image_module.Image(
                 image_format=image_module.ImageFormat.SRGB,
-                data=_pose_image(square),
+                data=_pose_image(square, CROP_INPUT_MAX_SIDE),
             )
             detection = landmarker.detect(mp_image)
             if not detection.pose_landmarks:
@@ -380,7 +399,7 @@ def extract_pose_keypoints_tracked_from_path(
                         letterbox=letterbox,
                     )
                 )
-            chosen = pick_pose_in_box(mapped, box, (width, height))
+            chosen = pick_pose_in_box(mapped, full_box, (width, height))
             if chosen is None:
                 return
             results.append(
@@ -398,15 +417,15 @@ def extract_pose_keypoints_tracked_from_path(
                 ok, frame_bgr = capture.read()
                 if not ok:
                     break
-                frame_bgr = scale_to_max_side(frame_bgr)
+                frame_small = scale_to_max_side(frame_bgr)
                 tracked_ok, new_box = False, current_box
                 try:
-                    tracked_ok, new_box = tracker.update(frame_bgr)
+                    tracked_ok, new_box = tracker.update(frame_small)
                 except Exception:
                     tracked_ok = False
                 if (
                     tracked_ok
-                    and box_is_valid(new_box, width, height)
+                    and box_is_valid(new_box, small_w, small_h)
                     and not box_jumped(current_box, new_box)
                 ):
                     consecutive_lost = 0
@@ -441,3 +460,43 @@ def extract_pose_keypoints_tracked_from_path(
         frame_index,
     )
     return results
+
+
+def extract_pose_for_source(
+    video_path: str,
+    *,
+    source: str,
+    bbox: tuple[float, float, float, float] | None = None,
+    start_s: float = 0.0,
+) -> list[FrameKeypoints]:
+    """Production pose entry point: prepare the video, then full-frame or tracked pose.
+
+    Used by the isolated extract_pose subprocess and by the offline eval script so
+    both run the same code.
+    """
+    from app.services.pose_overlay import prepare_working_video
+
+    video = prepare_working_video(video_path, max_side=POSE_SOURCE_MAX_SIDE)
+    try:
+        if source == "gameplay":
+            if bbox is None:
+                raise ValueError("gameplay pose needs a player box")
+            frames = extract_pose_keypoints_tracked_from_path(
+                video,
+                NormBox(x=bbox[0], y=bbox[1], w=bbox[2], h=bbox[3]),
+                start_s=start_s,
+            )
+        else:
+            frames = extract_pose_keypoints_from_path(video)
+        if POSE_SMOOTHING and frames:
+            from app.services.pose_smoothing import smooth_frames
+            from app.services.video_meta import probe_video_fps
+
+            frames = smooth_frames(frames, probe_video_fps(video))
+        return frames
+    finally:
+        if video != video_path:
+            try:
+                os.unlink(video)
+            except OSError:
+                pass

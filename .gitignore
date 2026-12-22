@@ -41,3 +41,10 @@ build/
 
 # Supabase CLI local state (project link, versions)
 supabase/.temp/
+
+# Local clip copies for app.scripts.eval_pipeline
+backend/.eval_cache/
+
+# Downloaded evaluation clips (third-party licences, not for the repo)
+datasets/
+backend/.eval_results/

@@ -129,8 +129,10 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
 
         work_path = prepare_working_video(tmp_path)
         bbox_tuple = None if bbox is None else (bbox.x, bbox.y, bbox.w, bbox.h)
+        # Pose reads the original file (it downscales only very large sources
+        # itself); work_path is the small copy for the overlay video.
         frames = await extract_pose_isolated(
-            work_path,
+            tmp_path,
             source=source,
             suffix=suffix,
             bbox=bbox_tuple,
@@ -296,5 +298,6 @@ async def process_clip(clip_id: str, user_id: str | None = None) -> dict:
     finally:
         if tmp_path:
             Path(tmp_path).unlink(missing_ok=True)
-            work = Path(tmp_path).with_name(Path(tmp_path).stem + ".work.mp4")
-            work.unlink(missing_ok=True)
+            # Overlay copy (.work.mp4) plus any pose copy a killed subprocess left.
+            for work in Path(tmp_path).parent.glob(Path(tmp_path).stem + ".work*.mp4"):
+                work.unlink(missing_ok=True)
