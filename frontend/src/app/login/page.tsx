@@ -88,6 +88,11 @@ export default function LoginPage() {
         </form>
 
         <p className="mt-6 text-sm text-zinc-600">
+          <Link href="/forgot-password" className="font-medium text-orange-700 hover:underline">
+            Forgot your password?
+          </Link>
+        </p>
+        <p className="mt-2 text-sm text-zinc-600">
           No account?{" "}
           <Link href="/signup" className="font-medium text-orange-700 hover:underline">
             Sign up
