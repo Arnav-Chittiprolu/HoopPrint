@@ -406,6 +406,15 @@ def test_low_fps_suppresses_time_based_catch_readiness():
     assert result.rejection_reason == "missing_fps"
 
 
+def test_ntsc_film_rate_is_accepted():
+    """Most "24 fps" video is really 23.976 fps."""
+    parsed = parse_frames(_shot_catch_sequence())
+    result = gate_catch_readiness(
+        parsed, dominant_hand="right", video_fps=24000 / 1001, mean_track_conf=0.9
+    )
+    assert result.rejection_reason != "missing_fps"
+
+
 def test_pull_up_jumper_boxed_at_release_counts():
     """Tracking started at the apex: wrist already high, then they land."""
     frames: list[FrameKeypoints] = []

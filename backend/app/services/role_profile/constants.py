@@ -38,7 +38,7 @@ ROLE_VECTOR_KEYS = frozenset(
 )
 
 # Gate thresholds (§5.6, Phase 10.2)
-MIN_VIDEO_FPS = 24.0
+MIN_VIDEO_FPS = 23.9  # "24 fps" video is usually 23.976
 BURST_WINDOW_MS_MIN = 150
 BURST_WINDOW_MS_MAX = 200
 BURST_WINDOW_MS_DEFAULT = 175

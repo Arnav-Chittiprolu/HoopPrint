@@ -36,12 +36,13 @@ class Settings(BaseSettings):
     clip_cache_max_mb: int = 2048
 
     # Pose extraction (see app/services/pose_extraction.py and
-    # `python -m app.scripts.eval_pipeline` to compare settings).
-    pose_model: str = "lite"  # lite | full | heavy
+    # `python -m app.scripts.eval_pipeline` to compare settings). Defaults picked
+    # 2026-12-22 on 24 clips: steadiest wrists and fewest false passes, ~30s worst case.
+    pose_model: str = "full"  # lite | full | heavy
     pose_frame_step: int = 2  # run pose on every Nth frame
-    pose_source_max_side: int = 640  # downscale sources above this before pose
-    pose_full_frame_side: int = 256  # image size MediaPipe sees in individual mode
-    pose_smoothing: bool = False  # One Euro filter on landmarks after extraction
+    pose_source_max_side: int = 1280  # downscale sources above this before pose
+    pose_full_frame_side: int = 1280  # image size MediaPipe sees in individual mode
+    pose_smoothing: bool = True  # One Euro filter on landmarks after extraction
 
     @property
     def cors_origin_list(self) -> list[str]:

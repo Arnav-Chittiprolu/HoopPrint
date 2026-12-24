@@ -161,7 +161,7 @@ MPLCONFIGDIR=/tmp/mpl MEDIAPIPE_DISABLE_GPU=1 .venv/bin/uvicorn app.main:app --h
 Do **not** pass `--reload` — MediaPipe can kill the reloader. Restart uvicorn after Python changes.
 
 - Health: `GET http://127.0.0.1:8000/health`
-- First pose run downloads `pose_landmarker_lite.task` into `backend/models/`
+- First pose run downloads `pose_landmarker_full.task` into `backend/models/`
 - Seed NBA rows once: `cd backend && PYTHONPATH=. python -m app.scripts.seed_nba_players`
 
 ### Email rate limit

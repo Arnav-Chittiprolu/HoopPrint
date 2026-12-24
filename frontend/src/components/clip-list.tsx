@@ -86,6 +86,8 @@ function roleEventHint(reason: string | null): string {
     case "no_drive_onset":
     case "insufficient_hip_displacement":
       return "Need a clear first-step burst toward the rim.";
+    case "missing_fps":
+      return "This video’s frame rate is too low to time the move. Film at 24 fps or higher.";
     case "no_pass_release":
       return "Didn’t catch a clear throwing motion. Draw a larger full-body box so your arms stay in the box, then Reprocess.";
     default:

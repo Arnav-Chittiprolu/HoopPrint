@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from app.models.role_profile import RoleDimension
 
 # Bump when the shot rules (or, later, the shot model) change what they output.
-SHOT_DETECTOR_VERSION = "shot_rules_v1"
+SHOT_DETECTOR_VERSION = "shot_rules_v2"  # v2: full pose model + smoothing, 23.976 fps accepted
 
 
 class ShotLabel(str, Enum):
